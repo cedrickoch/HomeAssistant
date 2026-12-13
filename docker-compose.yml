@@ -1,13 +1,62 @@
-version: '3'
+# Home Assistant — hardened, reachable from the home network only
+#
+# How "LAN only" is enforced (two layers):
+#   1. The web UI is bound to your LAN interface IP only (${LAN_IP} from .env).
+#      Docker never binds 0.0.0.0, so the port is unreachable from any other
+#      interface. Remote access = be on your LAN, or use a VPN (recommended:
+#      Tailscale/WireGuard instead of a router port-forward).
+#   2. Optional but recommended: a DOCKER-USER iptables rule that drops
+#      traffic to port 8123 from outside ${HOME_CIDR} (see .env.example).
+#      Docker bypasses ufw, so this must live in the DOCKER-USER chain.
+#
+# Note: bridge networking limits mDNS/SSDP auto-discovery (Chromecast, Sonos,
+# ...). Add those integrations by IP, or switch to `network_mode: host` — then
+# `ports:` is ignored and LAN-only must be enforced via the DOCKER-USER rule.
+#
+# First run:  cp .env.example .env && $EDITOR .env && docker compose up -d
+
 services:
   homeassistant:
-    image: homeassistant/home-assistant:latest
-    restart: always
+    image: homeassistant/home-assistant:2026.12.2  # pinned; update deliberately
+    container_name: homeassistant
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # NET_RAW: ICMP raw sockets for the "ping" integration (presence
+    # detection). Remove if you don't use ping-based device tracking.
+    cap_add:
+      - NET_RAW
     ports:
-      - 8123:8123
+      # LAN interface only — never 0.0.0.0, never forwarded from the router.
+      - "${LAN_IP:?copy .env.example to .env and set LAN_IP}:8123:8123"
+      # Some integrations need extra published ports; bind them to the LAN IP
+      # as well, e.g. for the HomeKit bridge:
+      # - "${LAN_IP}:51827:51827"
     volumes:
       - homeassistant_config:/config
+    tmpfs:
+      - /tmp
+    environment:
+      TZ: ${TZ:?copy .env.example to .env and set TZ}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8123/"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 3m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Uncomment to cap resources:
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 2g
+    #       cpus: "2.0"
 
 volumes:
   homeassistant_config:
-
